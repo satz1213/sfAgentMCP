@@ -6,7 +6,6 @@ services:
     rootDir: backend
     buildCommand: npm install
     startCommand: node server.js
-    plan: free
     envVars:
       - key: NODE_ENV
         value: production
@@ -35,7 +34,6 @@ services:
     rootDir: frontend
     buildCommand: npm install && npm run build
     staticPublishPath: dist
-    plan: free
     envVars:
       # Set this to your backend Render URL, e.g. https://sfagent-backend.onrender.com
       - key: VITE_API_URL
