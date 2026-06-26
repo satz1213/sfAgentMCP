@@ -26,25 +26,10 @@ function buildSystemPrompt(sfUserId) {
 
 const sessions = new Map();
 
-async function probeMcpServer(sfAccessToken) {
-  try {
-    const r = await fetch(SF_MCP_URL, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${sfAccessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'sfagent', version: '1' } } }),
-    });
-    const text = await r.text();
-    console.log('[mcp-probe] status:', r.status, 'body:', text.slice(0, 500));
-  } catch (err) {
-    console.log('[mcp-probe] error:', err.message);
-  }
-}
-
 export async function chat(sessionId, userMessage, sfAccessToken, _sfInstanceUrl, sfUserId) {
   if (!sessions.has(sessionId)) sessions.set(sessionId, []);
   const messages = sessions.get(sessionId);
 
-  await probeMcpServer(sfAccessToken);
   messages.push({ role: 'user', content: userMessage });
 
   const requestBase = {
