@@ -35,7 +35,7 @@ services:
       - key: VITE_API_URL
         sync: false        # https://sfagent-backend.onrender.com
       - key: VITE_SF_LOGIN_URL
-        value: https://login.salesforce.com
+        sync: false        # https://yourorg.my.salesforce.com
       - key: VITE_SF_CLIENT_ID
         sync: false        # Consumer Key from your Connected App
       - key: VITE_SF_REDIRECT_URI
