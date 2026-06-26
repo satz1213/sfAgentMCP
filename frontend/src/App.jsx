@@ -1,11 +1,10 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+﻿import { useState, useCallback, useEffect, useRef } from 'react';
 import ChatWindow from './components/ChatWindow.jsx';
 import InputBar from './components/InputBar.jsx';
 import LoginScreen from './components/LoginScreen.jsx';
+import { startLogin, exchangeCode, saveAuth, loadAuth, clearAuth } from './services/sfAuth.js';
 
-// In dev, Vite proxy forwards to localhost:3001. In production, set VITE_API_URL to the backend URL.
-const API_BASE = import.meta.env.VITE_API_URL || '';
-
+const API_BASE   = import.meta.env.VITE_API_URL || '';
 const SESSION_ID = `session_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
 const WELCOME = {
@@ -16,90 +15,52 @@ const WELCOME = {
 };
 
 export default function App() {
-  const [authToken, setAuthToken] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true); // true while checking stored token
+  const [sfAuth, setSfAuth]           = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [loginLoading, setLoginLoading] = useState(false);
-  const [authError, setAuthError] = useState(null);
-
-  const [messages, setMessages] = useState([WELCOME]);
+  const [authError, setAuthError]     = useState(null);
+  const [messages, setMessages]       = useState([WELCOME]);
   const [chatLoading, setChatLoading] = useState(false);
   const abortRef = useRef(null);
 
-  // ── On mount: handle OAuth callback params or restore saved token ─────────
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tokenFromUrl = params.get('auth');
-    const errorFromUrl = params.get('auth_error');
+    const params    = new URLSearchParams(window.location.search);
+    const code      = params.get('code');
+    const state     = params.get('state');
+    const errorParam = params.get('error');
+    const errorDesc  = params.get('error_description');
 
-    if (tokenFromUrl) {
-      localStorage.setItem('sf_auth_token', tokenFromUrl);
-      setAuthToken(tokenFromUrl);
+    if (errorParam) {
+      setAuthError(decodeURIComponent(errorDesc || errorParam));
       window.history.replaceState({}, '', '/');
       setAuthLoading(false);
       return;
     }
 
-    if (errorFromUrl) {
-      setAuthError(decodeURIComponent(errorFromUrl));
+    if (code && state) {
       window.history.replaceState({}, '', '/');
-      setAuthLoading(false);
+      exchangeCode(code, state)
+        .then((auth) => { saveAuth(auth); setSfAuth(auth); })
+        .catch((err)  => setAuthError(err.message))
+        .finally(()   => setAuthLoading(false));
       return;
     }
 
-    // Restore from localStorage and verify it's still valid
-    const stored = localStorage.getItem('sf_auth_token');
-    if (stored) {
-      fetch(`${API_BASE}/auth/status`, { headers: { 'x-auth-token': stored } })
-        .then((r) => r.json())
-        .then(({ authenticated }) => {
-          if (authenticated) {
-            setAuthToken(stored);
-          } else {
-            localStorage.removeItem('sf_auth_token');
-          }
-        })
-        .catch(() => {})
-        .finally(() => setAuthLoading(false));
-    } else {
-      setAuthLoading(false);
-    }
+    const stored = loadAuth();
+    if (stored) setSfAuth(stored);
+    setAuthLoading(false);
   }, []);
 
-  // ── Login: redirect to Salesforce ─────────────────────────────────────────
   const handleLogin = async () => {
     setLoginLoading(true);
     setAuthError(null);
-    try {
-      const res = await fetch(`${API_BASE}/auth/login`);
-      const { authUrl } = await res.json();
-      window.location.href = authUrl;
-    } catch {
-      setAuthError('Could not reach the server. Is the backend running?');
-      setLoginLoading(false);
-    }
+    try { await startLogin(); }
+    catch (err) { setAuthError(err.message); setLoginLoading(false); }
   };
 
-  // ── Logout ────────────────────────────────────────────────────────────────
-  const handleLogout = async () => {
-    await fetch(`${API_BASE}/auth/logout`, {
-      method: 'POST',
-      headers: { 'x-auth-token': authToken },
-    }).catch(() => {});
-    localStorage.removeItem('sf_auth_token');
-    setAuthToken(null);
-    setMessages([WELCOME]);
-  };
+  const handleLogout = () => { clearAuth(); setSfAuth(null); setMessages([WELCOME]); };
+  const handleClear  = () => setMessages([WELCOME]);
 
-  // ── Clear conversation ────────────────────────────────────────────────────
-  const handleClear = async () => {
-    await fetch(`${API_BASE}/api/session/${SESSION_ID}`, {
-      method: 'DELETE',
-      headers: { 'x-auth-token': authToken },
-    }).catch(() => {});
-    setMessages([WELCOME]);
-  };
-
-  // ── Send message ──────────────────────────────────────────────────────────
   const sendMessage = useCallback(async (text) => {
     setMessages((prev) => [
       ...prev,
@@ -113,22 +74,18 @@ export default function App() {
 
       const res = await fetch(`${API_BASE}/api/chat`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-auth-token': authToken,
-        },
-        body: JSON.stringify({ sessionId: SESSION_ID, message: text }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId:     SESSION_ID,
+          message:       text,
+          sfAccessToken: sfAuth.accessToken,
+          sfInstanceUrl: sfAuth.instanceUrl,
+          sfUserId:      sfAuth.sfUserId,
+        }),
         signal: controller.signal,
       });
 
       const data = await res.json();
-
-      if (res.status === 401) {
-        // Session expired — force re-login
-        localStorage.removeItem('sf_auth_token');
-        setAuthToken(null);
-        return;
-      }
 
       const reply = res.ok ? data.reply : (data.error || 'An error occurred.');
       setMessages((prev) => [
@@ -139,22 +96,15 @@ export default function App() {
       if (err.name !== 'AbortError') {
         setMessages((prev) => [
           ...prev,
-          {
-            id: `err_${Date.now()}`,
-            role: 'assistant',
-            text: 'Connection error. Please check the server is running.',
-            ts: Date.now(),
-            isError: true,
-          },
+          { id: `err_${Date.now()}`, role: 'assistant', text: 'Connection error. Please check your network.', ts: Date.now(), isError: true },
         ]);
       }
     } finally {
       setChatLoading(false);
       abortRef.current = null;
     }
-  }, [authToken]);
+  }, [sfAuth]);
 
-  // ── Render ────────────────────────────────────────────────────────────────
   if (authLoading) {
     return (
       <div className="app" style={{ justifyContent: 'center', alignItems: 'center' }}>
@@ -163,7 +113,7 @@ export default function App() {
     );
   }
 
-  if (!authToken) {
+  if (!sfAuth) {
     return <LoginScreen error={authError} onLogin={handleLogin} loading={loginLoading} />;
   }
 
@@ -176,16 +126,12 @@ export default function App() {
         </div>
         <div className="app-header-right">
           <button className="btn-clear" onClick={handleClear}>New chat</button>
-          <button className="btn-clear" onClick={handleLogout} style={{ marginLeft: '.5rem', opacity: .8 }}>
-            Log out
-          </button>
+          <button className="btn-clear" onClick={handleLogout} style={{ marginLeft: '.5rem', opacity: .8 }}>Log out</button>
         </div>
       </header>
-
       <main className="app-main">
         <ChatWindow messages={messages} loading={chatLoading} />
       </main>
-
       <footer className="app-footer">
         <InputBar onSend={sendMessage} disabled={chatLoading} />
       </footer>

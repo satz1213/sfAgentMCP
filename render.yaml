@@ -1,5 +1,5 @@
 services:
-  # ── Backend (Node.js API) ─────────────────────────────────────────────────
+  # ── Backend (Claude AI only — no SF auth) ────────────────────────────────
   - type: web
     name: sfagent-backend
     runtime: node
@@ -9,25 +9,22 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
-      - key: SF_LOGIN_URL
-        value: https://login.salesforce.com
-      - key: SF_API_VERSION
-        value: v59.0
       - key: CLAUDE_MODEL
         value: claude-sonnet-4-6
-      # Set these in the Render dashboard (mark as secret):
-      - key: SF_CLIENT_ID
-        sync: false
-      - key: SF_CLIENT_SECRET
-        sync: false
-      - key: SF_REDIRECT_URI
-        sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      - key: SF_LOGIN_URL
+        sync: false        # https://yourorg.my.salesforce.com
+      - key: SF_CLIENT_ID
+        sync: false        # Consumer Key
+      - key: SF_CLIENT_SECRET
+        sync: false        # Consumer Secret
+      - key: SF_MCP_SERVER_URL
+        sync: false        # https://api.salesforce.com/platform/mcp/v1/platform/sobject-all
       - key: FRONTEND_ORIGIN
-        sync: false
+        sync: false        # https://sfagent-frontend.onrender.com
 
-  # ── Frontend (React static site) ─────────────────────────────────────────
+  # ── Frontend (React — PKCE auth, token forwarded to MCP) ────────────────
   - type: web
     name: sfagent-frontend
     runtime: static
@@ -35,9 +32,14 @@ services:
     buildCommand: npm install && npm run build
     staticPublishPath: dist
     envVars:
-      # Set this to your backend Render URL, e.g. https://sfagent-backend.onrender.com
       - key: VITE_API_URL
-        sync: false
+        sync: false        # https://sfagent-backend.onrender.com
+      - key: VITE_SF_LOGIN_URL
+        value: https://login.salesforce.com
+      - key: VITE_SF_CLIENT_ID
+        sync: false        # Consumer Key from your Connected App
+      - key: VITE_SF_REDIRECT_URI
+        sync: false        # https://sfagent-frontend.onrender.com
     headers:
       - path: /*
         name: Cache-Control

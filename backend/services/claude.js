@@ -1,128 +1,73 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { searchCases, getCaseDetails, getAccountCases, runSoql } from './salesforce.js';
 
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-4-6';
+const MODEL  = process.env.CLAUDE_MODEL || 'claude-sonnet-4-6';
 
-const TOOLS = [
-  {
-    name: 'search_cases',
-    description:
-      'Search Salesforce cases by case number, subject keyword, status, priority, or account name. ' +
-      'Use this when the user asks to find or list cases.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        case_number:     { type: 'string', description: 'Exact case number, e.g. "00001234"' },
-        subject_keyword: { type: 'string', description: 'Keyword to search in case subject or description' },
-        status:          { type: 'string', description: 'Case status: New, Working, Escalated, Closed, etc.' },
-        priority:        { type: 'string', description: 'Case priority: High, Medium, Low' },
-        account_name:    { type: 'string', description: 'Filter by account / company name' },
-        limit:           { type: 'number', description: 'Max results (default 10, max 50)' },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'get_case_details',
-    description: 'Get full details of a single case including description, comments, owner, account, and contact.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        case_number: { type: 'string', description: 'Case number like "00001234"' },
-        case_id:     { type: 'string', description: 'Salesforce 18-character Case ID' },
-      },
-      required: [],
-    },
-  },
-  {
-    name: 'get_account_cases',
-    description: 'List all cases for a given account / company, optionally filtered by status.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        account_name: { type: 'string', description: 'Account or company name' },
-        status:       { type: 'string', description: 'Optional status filter' },
-        limit:        { type: 'number', description: 'Max results (default 10)' },
-      },
-      required: ['account_name'],
-    },
-  },
-  {
-    name: 'run_soql',
-    description: 'Run a custom SOQL SELECT query when other tools are not specific enough.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Valid SOQL SELECT query' },
-      },
-      required: ['query'],
-    },
-  },
-];
+const SF_MCP_URL = process.env.SF_MCP_SERVER_URL
+  || 'https://api.salesforce.com/platform/mcp/v1/platform/sobject-all';
 
-const SYSTEM_PROMPT = `You are a helpful Salesforce support assistant. You have read access to the \
-organisation's Salesforce data and can look up cases, accounts, contacts, and other records in \
-real time using the tools provided.
+const BASE_SYSTEM_PROMPT = `You are a helpful Salesforce support assistant. \
+You have access to the organisation's Salesforce data via MCP tools and can \
+look up cases, accounts, contacts, and other records in real time.
 
 Guidelines:
 - Always use a tool to fetch real data — never invent case numbers, statuses, or details.
 - Format case details clearly using markdown: bold labels, bullet points, tables where appropriate.
 - When listing multiple cases, use a concise numbered list or table.
 - If a record is not found, say so clearly and offer an alternative way to search.
-- Ask a clarifying question if the user's intent is ambiguous.
+- When the user says "my cases", "assigned to me", or similar, use the authenticated \
+user's Salesforce ID (provided below) to filter by OwnerId in SOQL — do NOT ask for a username.
 - Keep responses conversational but well-structured.`;
 
-// In-memory conversation store: sessionId → { messages: [] }
+function buildSystemPrompt(sfUserId) {
+  if (!sfUserId) return BASE_SYSTEM_PROMPT;
+  return `${BASE_SYSTEM_PROMPT}\n\nAuthenticated Salesforce User ID: ${sfUserId}`;
+}
+
 const sessions = new Map();
 
-async function executeTool(name, input, sfAuth) {
+async function probeMcpServer(sfAccessToken) {
   try {
-    switch (name) {
-      case 'search_cases':     return await searchCases(sfAuth, input);
-      case 'get_case_details': return await getCaseDetails(sfAuth, input);
-      case 'get_account_cases': return await getAccountCases(sfAuth, input);
-      case 'run_soql':         return await runSoql(sfAuth, input);
-      default: return { error: `Unknown tool: ${name}` };
-    }
+    const r = await fetch(SF_MCP_URL, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${sfAccessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'sfagent', version: '1' } } }),
+    });
+    const text = await r.text();
+    console.log('[mcp-probe] status:', r.status, 'body:', text.slice(0, 500));
   } catch (err) {
-    return { error: err.message };
+    console.log('[mcp-probe] error:', err.message);
   }
 }
 
-export async function chat(sessionId, userMessage, sfAuth) {
-  if (!sessions.has(sessionId)) sessions.set(sessionId, { messages: [] });
-  const session = sessions.get(sessionId);
+export async function chat(sessionId, userMessage, sfAccessToken, _sfInstanceUrl, sfUserId) {
+  if (!sessions.has(sessionId)) sessions.set(sessionId, []);
+  const messages = sessions.get(sessionId);
 
-  session.messages.push({ role: 'user', content: userMessage });
+  await probeMcpServer(sfAccessToken);
+  messages.push({ role: 'user', content: userMessage });
+
+  const requestBase = {
+    model:      MODEL,
+    max_tokens: 4096,
+    system:     buildSystemPrompt(sfUserId),
+    mcp_servers: [{
+      type:                'url',
+      url:                 SF_MCP_URL,
+      name:                'salesforce',
+      authorization_token: sfAccessToken,
+    }],
+    tools: [{ type: 'mcp_toolset', mcp_server_name: 'salesforce' }],
+    betas: ['mcp-client-2025-11-20'],
+  };
 
   let response;
-  for (let i = 0; i < 10; i++) {
-    response = await client.messages.create({
-      model: MODEL,
-      max_tokens: 4096,
-      system: SYSTEM_PROMPT,
-      messages: session.messages,
-      tools: TOOLS,
-    });
-
-    if (response.stop_reason !== 'tool_use') break;
-
-    const toolUseBlocks = response.content.filter((b) => b.type === 'tool_use');
-    session.messages.push({ role: 'assistant', content: response.content });
-
-    const toolResults = await Promise.all(
-      toolUseBlocks.map(async (block) => ({
-        type: 'tool_result',
-        tool_use_id: block.id,
-        content: JSON.stringify(await executeTool(block.name, block.input, sfAuth)),
-      }))
-    );
-
-    session.messages.push({ role: 'user', content: toolResults });
+  // Anthropic runs tool calls server-side; loop only on pause_turn (server limit reached mid-run).
+  for (let i = 0; i < 5; i++) {
+    response = await client.beta.messages.create({ ...requestBase, messages });
+    messages.push({ role: 'assistant', content: response.content });
+    if (response.stop_reason !== 'pause_turn') break;
   }
-
-  session.messages.push({ role: 'assistant', content: response.content });
 
   return response.content
     .filter((b) => b.type === 'text')

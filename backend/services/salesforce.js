@@ -1,95 +1,55 @@
-// All functions accept an `auth` object: { accessToken, instanceUrl }
-// Tokens are obtained via the Authorization Code + PKCE flow in server.js.
+const API_VERSION = 'v59.0';
 
-const SF_API_VERSION = process.env.SF_API_VERSION || 'v59.0';
+function headers(accessToken) {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+  };
+}
 
-// ── Low-level REST helper ──────────────────────────────────────────────────
-async function sfFetch({ accessToken, instanceUrl }, path) {
-  const res = await fetch(`${instanceUrl}/services/data/${SF_API_VERSION}${path}`, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
+async function sfFetch(instanceUrl, accessToken, path) {
+  const res = await fetch(`${instanceUrl}/services/data/${API_VERSION}${path}`, {
+    headers: headers(accessToken),
   });
-
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Salesforce API error (${res.status}): ${body}`);
+    const err = await res.text();
+    throw new Error(`SF ${res.status}: ${err}`);
   }
-
   return res.json();
 }
 
-function escapeSoql(value) {
-  return String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+export async function runSoql(instanceUrl, accessToken, query) {
+  return sfFetch(instanceUrl, accessToken, `/query/?q=${encodeURIComponent(query)}`);
 }
 
-export async function soqlQuery(auth, soql) {
-  return sfFetch(auth, `/query?q=${encodeURIComponent(soql.trim())}`);
-}
-
-// ── Tool implementations ───────────────────────────────────────────────────
-
-export async function searchCases(auth, { case_number, subject_keyword, status, priority, account_name, limit = 10 } = {}) {
+export async function searchCases(instanceUrl, accessToken, { case_number, subject_keyword, status, priority, account_name, limit = 10 }) {
   const conditions = [];
-  if (case_number)      conditions.push(`CaseNumber = '${escapeSoql(case_number)}'`);
-  if (subject_keyword) {
-    const kw = escapeSoql(subject_keyword);
-    conditions.push(`(Subject LIKE '%${kw}%' OR Description LIKE '%${kw}%')`);
-  }
-  if (status)        conditions.push(`Status = '${escapeSoql(status)}'`);
-  if (priority)      conditions.push(`Priority = '${escapeSoql(priority)}'`);
-  if (account_name)  conditions.push(`Account.Name LIKE '%${escapeSoql(account_name)}%'`);
+  if (case_number)     conditions.push(`CaseNumber = '${case_number}'`);
+  if (subject_keyword) conditions.push(`(Subject LIKE '%${subject_keyword}%' OR Description LIKE '%${subject_keyword}%')`);
+  if (status)          conditions.push(`Status = '${status}'`);
+  if (priority)        conditions.push(`Priority = '${priority}'`);
+  if (account_name)    conditions.push(`Account.Name LIKE '%${account_name}%'`);
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const soql = `
-    SELECT Id, CaseNumber, Subject, Status, Priority, Type, Origin,
-           CreatedDate, LastModifiedDate, IsEscalated,
-           Account.Name, Contact.Name, Owner.Name
-    FROM Case
-    ${where}
-    ORDER BY LastModifiedDate DESC
-    LIMIT ${Math.min(Number(limit) || 10, 50)}
-  `;
-  return soqlQuery(auth, soql);
+  const soql  = `SELECT Id, CaseNumber, Subject, Status, Priority, Account.Name, CreatedDate, LastModifiedDate FROM Case ${where} ORDER BY LastModifiedDate DESC LIMIT ${Math.min(limit, 50)}`;
+  return runSoql(instanceUrl, accessToken, soql);
 }
 
-export async function getCaseDetails(auth, { case_number, case_id } = {}) {
-  if (!case_number && !case_id) return { error: 'Provide case_number or case_id.' };
-
-  const filter = case_id
-    ? `Id = '${escapeSoql(case_id)}'`
-    : `CaseNumber = '${escapeSoql(case_number)}'`;
-
-  const soql = `
-    SELECT Id, CaseNumber, Subject, Status, Priority, Type, Origin,
-           Description, CreatedDate, LastModifiedDate, ClosedDate, IsEscalated,
-           Account.Name, Account.Id, Contact.Name, Contact.Email, Owner.Name,
-           (SELECT Id, TextBody, CreatedDate, CreatedBy.Name
-              FROM CaseComments ORDER BY CreatedDate DESC LIMIT 10)
-    FROM Case WHERE ${filter} LIMIT 1
-  `;
-  return soqlQuery(auth, soql);
+export async function getCaseDetails(instanceUrl, accessToken, { case_number, case_id }) {
+  let soql;
+  if (case_id) {
+    soql = `SELECT Id, CaseNumber, Subject, Description, Status, Priority, Origin, Account.Name, Contact.Name, Owner.Name, CreatedDate, LastModifiedDate FROM Case WHERE Id = '${case_id}' LIMIT 1`;
+  } else if (case_number) {
+    soql = `SELECT Id, CaseNumber, Subject, Description, Status, Priority, Origin, Account.Name, Contact.Name, Owner.Name, CreatedDate, LastModifiedDate FROM Case WHERE CaseNumber = '${case_number}' LIMIT 1`;
+  } else {
+    return { error: 'Provide case_number or case_id' };
+  }
+  return runSoql(instanceUrl, accessToken, soql);
 }
 
-export async function getAccountCases(auth, { account_name, status, limit = 10 } = {}) {
-  if (!account_name) return { error: 'account_name is required.' };
-
-  const conditions = [`Account.Name LIKE '%${escapeSoql(account_name)}%'`];
-  if (status) conditions.push(`Status = '${escapeSoql(status)}'`);
-
-  const soql = `
-    SELECT Id, CaseNumber, Subject, Status, Priority, CreatedDate, LastModifiedDate
-    FROM Case
-    WHERE ${conditions.join(' AND ')}
-    ORDER BY LastModifiedDate DESC
-    LIMIT ${Math.min(Number(limit) || 10, 50)}
-  `;
-  return soqlQuery(auth, soql);
-}
-
-export async function runSoql(auth, { query } = {}) {
-  if (!query) return { error: 'query is required.' };
-  if (!/^\s*SELECT\s/i.test(query)) return { error: 'Only SELECT queries are permitted.' };
-  return soqlQuery(auth, query);
+export async function getAccountCases(instanceUrl, accessToken, { account_name, status, limit = 10 }) {
+  const conditions = [`Account.Name LIKE '%${account_name}%'`];
+  if (status) conditions.push(`Status = '${status}'`);
+  const soql = `SELECT Id, CaseNumber, Subject, Status, Priority, CreatedDate FROM Case WHERE ${conditions.join(' AND ')} ORDER BY LastModifiedDate DESC LIMIT ${Math.min(limit, 50)}`;
+  return runSoql(instanceUrl, accessToken, soql);
 }
