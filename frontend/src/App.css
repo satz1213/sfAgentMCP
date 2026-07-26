@@ -199,24 +199,36 @@ html, body, #root { height: 100%; }
   margin: .5rem 0;
 }
 .bubble-assistant pre code { background: none; padding: 0; color: inherit; }
+.bubble-assistant .md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: .5rem 0;
+  -webkit-overflow-scrolling: touch;
+}
 .bubble-assistant table {
   border-collapse: collapse;
-  width: 100%;
-  margin: .5rem 0;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
   font-size: .88rem;
 }
 .bubble-assistant th,
 .bubble-assistant td {
   border: 1px solid var(--border);
-  padding: .35rem .6rem;
+  padding: .4rem .65rem;
   text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+  max-width: 16rem;
 }
 .bubble-assistant th {
   background: var(--sf-blue-light);
   font-weight: 700;
   color: var(--sf-blue-dark);
+  white-space: nowrap;
 }
 .bubble-assistant tr:nth-child(even) td { background: #fafafa; }
+.bubble-assistant tr:hover td { background: #f0f6fc; }
 .bubble-assistant a { color: var(--sf-blue); text-decoration: underline; }
 .bubble-assistant blockquote {
   border-left: 3px solid var(--sf-blue);

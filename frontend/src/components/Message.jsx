@@ -1,8 +1,17 @@
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 function formatTime(ts) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+const markdownComponents = {
+  table: ({ children }) => (
+    <div className="md-table-wrap">
+      <table>{children}</table>
+    </div>
+  ),
+};
 
 export default function Message({ message }) {
   const isUser = message.role === 'user';
@@ -15,7 +24,9 @@ export default function Message({ message }) {
         {isUser ? (
           <p className="user-text">{message.text}</p>
         ) : (
-          <ReactMarkdown>{message.text}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {message.text}
+          </ReactMarkdown>
         )}
         <span className="timestamp">{formatTime(message.ts)}</span>
       </div>
